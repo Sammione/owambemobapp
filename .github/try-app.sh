@@ -46,7 +46,14 @@ wait_for() {
 check() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; words; FAILED=1; fi; }
 start() { adb shell am force-stop $APP; adb shell am start -W -n $APP/.MainActivity | grep -E "Status|TotalTime"; }
 
-TROUBLE="offline|No internet on this|Can.t reach|taking a while|blocking OwambeFit"
+# cut_off REJECT|DROP: refuses, or silently swallows, everything sent to the site's servers.
+cut_off() {
+  for ip in $(getent ahostsv4 "$SITE" | awk '{print $1}' | sort -u); do
+    NET=${ip%.*.*}.0.0/16
+    adb shell iptables -I OUTPUT -d "$NET" -p tcp -j "$1"; adb shell iptables -I OUTPUT -d "$NET" -p udp -j "$1"
+  done
+  adb shell ip6tables -I OUTPUT -p tcp --dport 443 -j "$1"
+}
 SITE_TEXT="Rent the Look|Explore|Rentals"
 
 adb install -r "$APK" || exit 1
@@ -64,15 +71,17 @@ wait_for 90 yes "$SITE_TEXT"; check $? "opens by itself when the network returns
 
 echo "--- 4. Internet works but the site is out of reach"
 adb root >/dev/null; sleep 5; adb wait-for-device
-for ip in $(getent ahostsv4 "$SITE" | awk '{print $1}' | sort -u); do
-  NET=${ip%.*.*}.0.0/16; adb shell iptables -I OUTPUT -d "$NET" -p tcp -j REJECT; adb shell iptables -I OUTPUT -d "$NET" -p udp -j REJECT
-done
-adb shell ip6tables -I OUTPUT -p tcp --dport 443 -j REJECT
+cut_off REJECT
 start; wait_for 60 yes "Can.t reach OwambeFit"; check $? "says the site can't be reached, not offline"; picture unreachable; words
 
 echo "--- 5. The site is reachable again"
 adb shell iptables -F OUTPUT; adb shell ip6tables -F OUTPUT
 wait_for 60 yes "$SITE_TEXT"; check $? "opens by itself when the site is back"; picture reachable-again
+
+echo "--- 6. The connection hangs without an answer"
+cut_off DROP
+start; wait_for 45 yes "taking a while|Can.t reach"; check $? "explains itself when the site never answers"; picture hanging; words
+adb shell iptables -F OUTPUT; adb shell ip6tables -F OUTPUT
 
 echo "--- App log"
 adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime.*$APP|chromium.*ERROR" | tail -15

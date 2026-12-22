@@ -6,7 +6,8 @@ A small Android app that opens the OwambeFit website (https://owanbeapp.vercel.a
 - WhatsApp, phone and email links open in their own apps
 - Back closes an open basket or support panel, then goes to the previous page
 - Pull down to refresh (off on forms and payment pages, so nothing typed is lost)
-- Opening screen, loading bar and offline screen
+- Opening screen and loading bar
+- If a page won't load, the app retries quietly, says what is wrong with a short code, and opens by itself when it can
 - Follows the phone's light or dark setting
 
 Website changes show in the app automatically; a new APK is only needed when this app code changes.
@@ -18,6 +19,7 @@ Latest APK: https://github.com/Sammione/owambemobapp/releases/latest/download/Ow
 ## Build
 
 Every push to `main` builds the APK with GitHub Actions and attaches it to a new release.
+Before releasing, it opens the app on an emulated phone (`.github/try-app.sh`); a failed check stops the release.
 To build locally (JDK 17 + Android SDK): `gradle assembleRelease`
 
 The site URL is set in `app/build.gradle` (`SITE_URL`).
