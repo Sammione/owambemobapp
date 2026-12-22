@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+// With these set, every build is signed with the same key, so a new APK installs over the old one.
+// Without them the build uses the computer's debug key, which is a new one on each GitHub build.
+def releaseKey = System.getenv('OWAMBE_KEYSTORE_FILE')
+
 android {
     namespace 'com.owambefit.app'
     compileSdk 34
@@ -10,18 +14,30 @@ android {
         applicationId 'com.owambefit.app'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        // GitHub numbers its builds, so each APK counts as newer than the last.
+        versionCode = 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+        versionName '1.1'
         // The site the app opens. Change it here if the domain changes.
         buildConfigField 'String', 'SITE_URL', '"https://owanbeapp.vercel.app/"'
     }
 
     buildFeatures { buildConfig true }
 
+    signingConfigs {
+        if (releaseKey) {
+            release {
+                storeFile file(releaseKey)
+                storePassword System.getenv('OWAMBE_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('OWAMBE_KEY_ALIAS')
+                keyPassword System.getenv('OWAMBE_KEY_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            signingConfig = releaseKey ? signingConfigs.release : signingConfigs.debug
         }
     }
 

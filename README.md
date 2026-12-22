@@ -4,7 +4,10 @@ A small Android app that opens the OwambeFit website (https://owanbeapp.vercel.a
 
 - Photo uploads use the phone's gallery
 - WhatsApp, phone and email links open in their own apps
-- Back button goes to the previous page; pull down to refresh; offline screen
+- Back closes an open basket or support panel, then goes to the previous page
+- Pull down to refresh (off on forms and payment pages, so nothing typed is lost)
+- Opening screen, loading bar and offline screen
+- Follows the phone's light or dark setting
 
 Website changes show in the app automatically; a new APK is only needed when this app code changes.
 
@@ -18,3 +21,21 @@ Every push to `main` builds the APK with GitHub Actions and attaches it to a new
 To build locally (JDK 17 + Android SDK): `gradle assembleRelease`
 
 The site URL is set in `app/build.gradle` (`SITE_URL`).
+
+## Signing (do this once)
+
+GitHub makes a new debug key for every build, so a new APK won't install over the old one: people
+have to uninstall first. To fix that, make one key and keep it safe (if it's lost, updates stop working):
+
+```bash
+keytool -genkeypair -v -keystore owambe.jks -alias owambe -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 owambe.jks
+```
+
+Then add these in GitHub under **Settings > Secrets and variables > Actions**:
+
+- `OWAMBE_KEYSTORE_BASE64`: the output of the `base64` command
+- `OWAMBE_KEYSTORE_PASSWORD` and `OWAMBE_KEY_PASSWORD`: the passwords you chose
+- `OWAMBE_KEY_ALIAS`: `owambe`
+
+Never commit `owambe.jks`.

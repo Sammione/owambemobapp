@@ -1,5 +1,11 @@
 <resources>
-    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+    <!--
+        The website follows the light or dark setting that this theme reports to it.
+        The old theme was always dark, so the site was always dark inside the app.
+    -->
+    <style name="AppTheme" parent="AppTheme.Base" />
+
+    <style name="AppTheme.Base" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/brand_indigo</item>
         <item name="android:statusBarColor">@color/brand_indigo</item>
         <item name="android:navigationBarColor">@color/brand_indigo</item>

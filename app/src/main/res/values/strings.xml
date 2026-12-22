@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">OwambeFit</string>
+    <string name="offline_title">You\'re offline</string>
+    <string name="offline_body">Check your internet connection and try again.</string>
+    <string name="try_again">Try again</string>
+    <string name="no_photo_app">No app found to pick photos</string>
+    <string name="no_link_app">No app found to open this link</string>
 </resources>

@@ -1,4 +1,10 @@
 <resources>
     <color name="brand_indigo">#1F1A39</color>
     <color name="brand_gold">#F5A524</color>
+
+    <!-- The website's page colours, so the bars around it blend in. Dark ones are in values-night. -->
+    <color name="page">#FFFFFF</color>
+    <color name="page_ink">#111111</color>
+    <color name="page_muted">#767676</color>
+    <bool name="light_bars">true</bool>
 </resources>
