@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -18,11 +19,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
+import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
-import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -40,7 +42,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.IOException;
 
 /**
  * Opens the OwambeFit website full screen. Pages on the site stay in the app;
@@ -51,11 +56,6 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final String SITE_HOST = Uri.parse(BuildConfig.SITE_URL).getHost();
 
-    /** Pulling down on these would wipe a half-filled form or interrupt a payment check. */
-    private static final String[] NO_REFRESH = {
-            "/list", "/login", "/halls", "/vendors", "/hub/", "/bookings"
-    };
-
     /** Quiet retries behind the opening screen before the app says anything is wrong. */
     private static final int[] RETRY_AFTER_MS = {800, 2000, 4000};
     /** A first page slower than this gets an explanation, while it keeps loading underneath. */
@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private static final int CHECK_AGAIN_MS = 15000;
 
     private WebView webView;
-    private SwipeRefreshLayout refresh;
+    private FrameLayout root;
     private ProgressBar progress;
     private View splash;
     private View trouble;
@@ -72,9 +72,9 @@ public class MainActivity extends Activity {
     private TextView troubleBody;
     private TextView troubleCode;
     private ValueCallback<Uri[]> fileCallback;
+    /** Where the camera saves a photo taken for an upload. */
+    private Uri cameraPhoto;
 
-    private boolean pageAllowsRefresh = true;
-    private boolean panelOpen = false;
     private boolean loadFailed = false;
     private boolean online = false;
     private boolean resumed = false;
@@ -100,14 +100,7 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(getColor(R.color.page));
-
-        refresh = new SwipeRefreshLayout(this);
-        refresh.setColorSchemeColors(getColor(R.color.brand_indigo));
-        refresh.setProgressBackgroundColorSchemeColor(getColor(R.color.brand_gold));
-        refresh.addView(webView, matchParent());
-        refresh.setOnRefreshListener(() -> webView.reload());
-        // Only pull-to-refresh when the page is scrolled to the top.
-        refresh.setOnChildScrollUpCallback((parent, child) -> webView.getScrollY() > 0);
+        // No pull-to-refresh: it reloaded the page while people scrolled inside the site's panels.
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(ColorStateList.valueOf(getColor(R.color.brand_gold)));
@@ -117,9 +110,9 @@ public class MainActivity extends Activity {
         trouble = buildTroubleScreen();
         splash = buildSplash();
 
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.page));
-        root.addView(refresh, matchParent());
+        root.addView(webView, matchParent());
         root.addView(trouble, matchParent());
         root.addView(progress, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP));
@@ -134,6 +127,12 @@ public class MainActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(false);
         s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        // A very large font setting on the phone would otherwise break the site's layout.
+        s.setTextZoom(100);
+        // WhatsApp support and other links that open a new window come through onCreateWindow.
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setUserAgentString(s.getUserAgentString() + " OwambeFitApp/" + BuildConfig.VERSION_NAME);
@@ -142,7 +141,6 @@ public class MainActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
 
-        webView.addJavascriptInterface(new SiteBridge(), "OwambeApp");
         webView.setWebViewClient(new SiteClient());
         webView.setWebChromeClient(new SiteChrome());
         webView.setDownloadListener((url, agent, disposition, type, length) -> openOutside(Uri.parse(url)));
@@ -172,18 +170,6 @@ public class MainActivity extends Activity {
         webView.loadUrl(wantedUrl == null ? BuildConfig.SITE_URL : wantedUrl);
     }
 
-    /** What the website can ask of the app. Any page can call this, so keep it harmless. */
-    private class SiteBridge {
-        /** The site turns refresh off while its basket or support panel is open. */
-        @JavascriptInterface
-        public void setRefreshEnabled(boolean enabled) {
-            runOnUiThread(() -> {
-                panelOpen = !enabled;
-                updateRefresh();
-            });
-        }
-    }
-
     private class SiteClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -195,14 +181,6 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             loadFailed = false;
             if (isWeb(Uri.parse(url))) wantedUrl = url;
-            panelOpen = false;
-        }
-
-        /** Also runs when the site changes page without a full load. */
-        @Override
-        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-            pageAllowsRefresh = allowsRefresh(Uri.parse(url));
-            updateRefresh();
         }
 
         @Override
@@ -212,7 +190,6 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            refresh.setRefreshing(false);
             if (!loadFailed) showPage();
             CookieManager.getInstance().flush();
         }
@@ -225,7 +202,6 @@ public class MainActivity extends Activity {
             if (reason.contains("ERR_ABORTED")) return;
 
             loadFailed = true;
-            refresh.setRefreshing(false);
             wantedUrl = request.getUrl().toString();
             handler.removeCallbacks(slowLoad);
 
@@ -244,7 +220,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             webViewGone = true;
-            refresh.removeView(view);
+            root.removeView(view);
             view.destroy();
             recreate();
             return true;
@@ -258,13 +234,25 @@ public class MainActivity extends Activity {
             progress.setVisibility(percent < 100 ? View.VISIBLE : View.GONE);
         }
 
+        /** Offers the camera next to the gallery when the site asks for a photo. */
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                          FileChooserParams params) {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = callback;
+            cameraPhoto = null;
+            cameraFile = null;
+
+            Intent camera = acceptsImages(params) ? cameraIntent() : null;
+            Intent launch;
+            if (camera != null && params.isCaptureEnabled()) {
+                launch = camera; // the page asked for the camera only
+            } else {
+                launch = Intent.createChooser(params.createIntent(), null);
+                if (camera != null) launch.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
+            }
             try {
-                startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST);
+                startActivityForResult(launch, FILE_CHOOSER_REQUEST);
             } catch (ActivityNotFoundException e) {
                 fileCallback = null;
                 toast(R.string.no_photo_app);
@@ -272,6 +260,97 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+
+        /**
+         * Links with target="_blank" and window.open(), such as WhatsApp support, ask for a new
+         * window. A hidden one catches the address, then our own pages and Paystack open here and
+         * everything else opens in its own app or the browser.
+         */
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean userGesture, Message resultMsg) {
+            if (!userGesture) return false; // like a browser's popup blocker
+            WebView catcher = new WebView(MainActivity.this);
+            catcher.setWebViewClient(new WebViewClient() {
+                private boolean done = false;
+
+                private void route(Uri uri) {
+                    String scheme = uri == null || uri.getScheme() == null ? "" : uri.getScheme();
+                    if (done || scheme.isEmpty() || scheme.equals("about") || scheme.equals("data")
+                            || scheme.equals("blob") || scheme.equals("javascript")) return;
+                    done = true;
+                    if (isSite(uri) || isPayment(uri)) webView.loadUrl(uri.toString());
+                    else openOutside(uri);
+                    handler.post(catcher::destroy);
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                    route(request.getUrl());
+                    return true;
+                }
+
+                @Override
+                public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                    v.stopLoading();
+                    route(Uri.parse(url));
+                }
+            });
+            ((WebView.WebViewTransport) resultMsg.obj).setWebView(catcher);
+            resultMsg.sendToTarget();
+            return true;
+        }
+    }
+
+    // ---------- Photos ----------
+
+    private File cameraFile;
+
+    private static boolean acceptsImages(WebChromeClient.FileChooserParams params) {
+        String[] types = params.getAcceptTypes();
+        if (types == null || types.length == 0) return true;
+        for (String type : types) {
+            String t = type == null ? "" : type.trim().toLowerCase();
+            if (t.isEmpty() || t.equals("*/*") || t.startsWith("image/")
+                    || t.matches("\\.(jpe?g|png|webp|heic|heif)")) return true;
+        }
+        return false;
+    }
+
+    /** A camera intent that saves the photo in this app's cache, or null if there's no camera app. */
+    private Intent cameraIntent() {
+        Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        if (camera.resolveActivity(getPackageManager()) == null) return null;
+        try {
+            File dir = new File(getCacheDir(), "photos");
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            cameraFile = File.createTempFile("photo-", ".jpg", dir);
+        } catch (IOException e) {
+            return null;
+        }
+        cameraPhoto = FileProvider.getUriForFile(this, getPackageName() + ".photos", cameraFile);
+        int access = Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        camera.putExtra(MediaStore.EXTRA_OUTPUT, cameraPhoto);
+        camera.setClipData(ClipData.newRawUri("", cameraPhoto));
+        camera.addFlags(access);
+        // Opened from the chooser, the camera app doesn't always inherit the flags, so grant directly.
+        for (android.content.pm.ResolveInfo app : getPackageManager().queryIntentActivities(camera, 0)) {
+            grantUriPermission(app.activityInfo.packageName, cameraPhoto, access);
+        }
+        return camera;
+    }
+
+    /** Files picked from the gallery (one or several), or the photo the camera just took. */
+    private Uri[] chosenFiles(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK) return null;
+        if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+            ClipData clip = data.getClipData();
+            Uri[] uris = new Uri[clip.getItemCount()];
+            for (int i = 0; i < uris.length; i++) uris[i] = clip.getItemAt(i).getUri();
+            return uris;
+        }
+        if (data != null && data.getData() != null) return new Uri[]{data.getData()};
+        if (cameraFile != null && cameraFile.length() > 0) return new Uri[]{cameraPhoto};
+        return null;
     }
 
     // ---------- Network ----------
@@ -367,9 +446,13 @@ public class MainActivity extends Activity {
         // stays here so the payment can return to the app, and so do the bank pages after it,
         // because those aren't opened from our site.
         boolean fromSite = view.getUrl() != null && isSite(Uri.parse(view.getUrl()));
-        boolean payment = host.equals("paystack.com") || host.endsWith(".paystack.com")
-                || host.equals("paystack.co") || host.endsWith(".paystack.co");
-        return fromSite && request.hasGesture() && !request.isRedirect() && !isSite(uri) && !payment;
+        return fromSite && request.hasGesture() && !request.isRedirect() && !isSite(uri) && !isPayment(uri);
+    }
+
+    private static boolean isPayment(Uri uri) {
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        return "https".equals(uri.getScheme()) && (host.equals("paystack.com") || host.endsWith(".paystack.com")
+                || host.equals("paystack.co") || host.endsWith(".paystack.co"));
     }
 
     private void openOutside(Uri uri) {
@@ -388,21 +471,6 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast(R.string.no_link_app);
         }
-    }
-
-    // ---------- Pull to refresh ----------
-
-    private static boolean allowsRefresh(Uri uri) {
-        if (!isSite(uri)) return false; // never reload a payment page by accident
-        String path = uri.getPath() == null ? "/" : uri.getPath();
-        for (String prefix : NO_REFRESH) {
-            if (path.startsWith(prefix)) return false;
-        }
-        return true;
-    }
-
-    private void updateRefresh() {
-        refresh.setEnabled(pageAllowsRefresh && !panelOpen);
     }
 
     // ---------- Screens the app draws itself ----------
@@ -578,10 +646,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == FILE_CHOOSER_REQUEST) {
-            if (fileCallback != null) {
-                fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
-                fileCallback = null;
-            }
+            Uri[] files = chosenFiles(resultCode, data);
+            if (fileCallback != null) fileCallback.onReceiveValue(files);
+            fileCallback = null;
+            // The camera wasn't used, so its empty file isn't needed.
+            if (cameraFile != null && cameraFile.length() == 0) cameraFile.delete();
+            cameraFile = null;
+            cameraPhoto = null;
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -633,7 +704,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         network.unregisterNetworkCallback(networkCallback);
         if (!webViewGone) {
-            refresh.removeView(webView);
+            root.removeView(webView);
             webView.destroy();
         }
         super.onDestroy();

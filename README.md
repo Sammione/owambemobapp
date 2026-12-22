@@ -2,10 +2,11 @@
 
 A small Android app that opens the OwambeFit website (https://owanbeapp.vercel.app) full screen.
 
-- Photo uploads use the phone's gallery
-- WhatsApp, phone and email links open in their own apps
+- Photo uploads: take a photo with the camera or pick from the gallery
+- WhatsApp, phone and email links open in their own apps; links to other websites open in the browser; Paystack (and the bank's checks) stays in the app
 - Back closes an open basket or support panel, then goes to the previous page
-- Pull down to refresh (off on forms and payment pages, so nothing typed is lost)
+- No pull-to-refresh, so scrolling inside a panel never reloads the page
+- Stays upright, no accidental zoom, and the phone's font size can't break the layout
 - Opening screen and loading bar
 - If a page won't load, the app retries quietly, says what is wrong with a short code, and opens by itself when it can
 - Follows the phone's light or dark setting
@@ -26,18 +27,13 @@ The site URL is set in `app/build.gradle` (`SITE_URL`).
 
 ## Signing (do this once)
 
-GitHub makes a new debug key for every build, so a new APK won't install over the old one: people
-have to uninstall first. To fix that, make one key and keep it safe (if it's lost, updates stop working):
+GitHub makes a new debug key for every build, so without a fixed key a new APK won't install over
+the old one. The OwambeFit key is a PKCS12 file with the alias `owambefit` (store and key share one
+password). Keep it safe and backed up: if it's lost, updates stop working.
 
-```bash
-keytool -genkeypair -v -keystore owambe.jks -alias owambe -keyalg RSA -keysize 2048 -validity 10000
-base64 -w0 owambe.jks
-```
+Add these in GitHub under **Settings > Secrets and variables > Actions**:
 
-Then add these in GitHub under **Settings > Secrets and variables > Actions**:
+- `ANDROID_KEYSTORE_B64`: the key file in base64 (`base64 -i owambefit-release.p12`)
+- `ANDROID_KEYSTORE_PASSWORD`: its password
 
-- `OWAMBE_KEYSTORE_BASE64`: the output of the `base64` command
-- `OWAMBE_KEYSTORE_PASSWORD` and `OWAMBE_KEY_PASSWORD`: the passwords you chose
-- `OWAMBE_KEY_ALIAS`: `owambe`
-
-Never commit `owambe.jks`.
+Never commit the key file.

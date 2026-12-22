@@ -23,21 +23,22 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      # Optional. Add the four secrets (see README) to sign every build with the same key.
+      # Optional. Add the two secrets (see README) to sign every build with the same key.
       - name: Load signing key
         env:
-          KEYSTORE_BASE64: ${{ secrets.OWAMBE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/owambe.jks"
-            echo "OWAMBE_KEYSTORE_FILE=$RUNNER_TEMP/owambe.jks" >> "$GITHUB_ENV"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/owambe.p12"
+            echo "OWAMBE_KEYSTORE_FILE=$RUNNER_TEMP/owambe.p12" >> "$GITHUB_ENV"
+            echo "Signing with the OwambeFit key"
+          else
+            echo "::warning::No signing key secret, so this APK won't install over a previous one"
           fi
 
       - name: Build APK
         env:
-          OWAMBE_KEYSTORE_PASSWORD: ${{ secrets.OWAMBE_KEYSTORE_PASSWORD }}
-          OWAMBE_KEY_ALIAS: ${{ secrets.OWAMBE_KEY_ALIAS }}
-          OWAMBE_KEY_PASSWORD: ${{ secrets.OWAMBE_KEY_PASSWORD }}
+          OWAMBE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Rename APK

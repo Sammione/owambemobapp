@@ -16,7 +16,7 @@ android {
         targetSdk 34
         // GitHub numbers its builds, so each APK counts as newer than the last.
         versionCode = 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-        versionName '1.2'
+        versionName '1.3'
         // The site the app opens. Change it here if the domain changes.
         buildConfigField 'String', 'SITE_URL', '"https://owanbeapp.vercel.app/"'
     }
@@ -27,9 +27,10 @@ android {
         if (releaseKey) {
             release {
                 storeFile file(releaseKey)
+                storeType 'pkcs12'
                 storePassword System.getenv('OWAMBE_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('OWAMBE_KEY_ALIAS')
-                keyPassword System.getenv('OWAMBE_KEY_PASSWORD')
+                keyAlias System.getenv('OWAMBE_KEY_ALIAS') ?: 'owambefit'
+                keyPassword System.getenv('OWAMBE_KEY_PASSWORD') ?: System.getenv('OWAMBE_KEYSTORE_PASSWORD')
             }
         }
     }
@@ -48,5 +49,6 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    // FileProvider, to hand the camera a place to save a new photo.
+    implementation 'androidx.core:core:1.12.0'
 }
