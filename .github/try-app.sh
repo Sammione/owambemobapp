@@ -9,15 +9,18 @@ IMAGE="system-images;android-34;google_apis;x86_64"
 SITE=$(sed -n 's/.*"https:\/\/\([^/"]*\)\/".*/\1/p' app/build.gradle | head -1)
 PATH="$SDK/platform-tools:$SDK/emulator:$SDK/cmdline-tools/latest/bin:$PATH"
 FAILED=0
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+command -v convert >/dev/null || sudo apt-get install -y -qq imagemagick >/dev/null
 
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
 sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
 
-(yes || true) | sdkmanager --install "$IMAGE" emulator platform-tools >/dev/null 2>&1
-echo no | avdmanager create avd -n phone -k "$IMAGE" -d pixel_5 --force >/dev/null 2>&1
+(yes 2>/dev/null || true) | sdkmanager --install "$IMAGE" emulator platform-tools 2>&1 | tail -2 | cut -c1-300
+echo no | avdmanager create avd -n phone -k "$IMAGE" -d pixel_5 --force 2>&1 | tail -3
 emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
 
-timeout 300 adb wait-for-device || { tail -20 /tmp/emulator.log; exit 1; }
+timeout 120 adb wait-for-device || { tail -20 /tmp/emulator.log; exit 1; }
 for _ in $(seq 60); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 4; done
 adb shell settings put global window_animation_scale 0
 sleep 10
