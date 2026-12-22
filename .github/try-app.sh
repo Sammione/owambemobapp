@@ -23,6 +23,7 @@ emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftsh
 timeout 120 adb wait-for-device || { tail -20 /tmp/emulator.log; exit 1; }
 for _ in $(seq 60); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 4; done
 adb shell settings put global window_animation_scale 0
+adb logcat -G 16M
 sleep 10
 
 words() { adb exec-out uiautomator dump /dev/tty 2>/dev/null | grep -oE 'text="[^"]+"' | cut -c1-120 | head -40; }
@@ -69,14 +70,18 @@ echo "--- 3. Network returns"
 adb shell svc wifi enable; adb shell svc data enable
 wait_for 90 yes "$SITE_TEXT"; check $? "opens by itself when the network returns"; picture back-online
 
-echo "--- 4. Internet works but the site is out of reach"
 adb root >/dev/null; sleep 5; adb wait-for-device
+for round in 1 2 3 4; do
+echo "--- 4.$round. Internet works but the site is out of reach"
+date -u +%T
 cut_off REJECT
 start; wait_for 60 yes "Can.t reach OwambeFit"; check $? "says the site can't be reached, not offline"; picture unreachable; words
 
 echo "--- 5. The site is reachable again"
 adb shell iptables -F OUTPUT; adb shell ip6tables -F OUTPUT
 wait_for 60 yes "$SITE_TEXT"; check $? "opens by itself when the site is back"; picture reachable-again
+date -u +%T
+done
 
 echo "--- 6. The connection hangs without an answer"
 cut_off DROP
@@ -84,7 +89,8 @@ start; wait_for 45 yes "taking a while|Can.t reach"; check $? "explains itself w
 adb shell iptables -F OUTPUT; adb shell ip6tables -F OUTPUT
 
 echo "--- App log"
-adb logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime.*$APP|chromium.*ERROR" | tail -15
-adb logcat -d | grep -q "Process: $APP" && { echo "FAIL the app crashed"; FAILED=1; }
+adb logcat -d -b all > /tmp/logcat.txt
+grep -aE "FATAL EXCEPTION|Fatal signal|am_crash|am_kill|am_proc_died|wm_finish_activity|wm_destroy_activity|wm_task_to_front|has died|Force stopping|RenderProcessGone|>>> $APP" /tmp/logcat.txt | grep -aE "owambefit|sandboxed_process|launcher|FATAL|Fatal" | cut -c1-260 | tail -80
+grep -aqE "Process: $APP|>>> $APP" /tmp/logcat.txt && { echo "FAIL the app crashed"; FAILED=1; }
 adb emu kill >/dev/null 2>&1
 exit $FAILED
