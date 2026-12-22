@@ -1,8 +1,17 @@
 <resources>
     <string name="app_name">OwambeFit</string>
     <string name="offline_title">You\'re offline</string>
-    <string name="offline_body">Check your internet connection and try again.</string>
+    <string name="offline_body">Turn on Wi-Fi or mobile data. OwambeFit opens by itself once you\'re connected.</string>
+    <string name="blocked_title">Your phone is blocking OwambeFit</string>
+    <string name="blocked_body">Your internet is on, but this app isn\'t allowed to use it. Check data saver, and the app\'s mobile data setting.</string>
+    <string name="no_internet_title">No internet on this network</string>
+    <string name="no_internet_body">You\'re connected, but your phone can\'t reach the internet. Try mobile data or another Wi-Fi.</string>
+    <string name="slow_title">This is taking a while</string>
+    <string name="slow_body">OwambeFit is still loading and will open by itself. A different Wi-Fi or mobile data may be faster.</string>
+    <string name="unreachable_title">Can\'t reach OwambeFit</string>
+    <string name="unreachable_body">Your internet is on, but this network isn\'t getting through to OwambeFit. Try mobile data or another Wi-Fi. We\'ll keep trying.</string>
     <string name="try_again">Try again</string>
+    <string name="open_in_browser">Open in browser</string>
     <string name="no_photo_app">No app found to pick photos</string>
     <string name="no_link_app">No app found to open this link</string>
 </resources>

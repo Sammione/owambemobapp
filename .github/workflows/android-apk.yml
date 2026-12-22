@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "fix-*"]
 
 permissions:
   contents: write
@@ -43,12 +43,18 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk OwambeFit.apk
 
+      # Opens the app on an Android 14 emulator with and without internet. A failure stops the release.
+      - name: Try the app on an emulated phone
+        timeout-minutes: 15
+        run: bash .github/try-app.sh OwambeFit.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: OwambeFit-apk
           path: OwambeFit.apk
 
       - name: Publish release with the APK
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

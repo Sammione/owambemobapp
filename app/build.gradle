@@ -16,7 +16,7 @@ android {
         targetSdk 34
         // GitHub numbers its builds, so each APK counts as newer than the last.
         versionCode = 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-        versionName '1.1'
+        versionName '1.2'
         // The site the app opens. Change it here if the domain changes.
         buildConfigField 'String', 'SITE_URL', '"https://owanbeapp.vercel.app/"'
     }

@@ -4,14 +4,20 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,6 +36,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -49,22 +56,47 @@ public class MainActivity extends Activity {
             "/list", "/login", "/halls", "/vendors", "/hub/", "/bookings"
     };
 
+    /** Quiet retries behind the opening screen before the app says anything is wrong. */
+    private static final int[] RETRY_AFTER_MS = {800, 2000, 4000};
+    /** A first page slower than this gets an explanation, while it keeps loading underneath. */
+    private static final int SLOW_MS = 20000;
+    /** While the problem screen is up, look again this often. */
+    private static final int CHECK_AGAIN_MS = 15000;
+
     private WebView webView;
     private SwipeRefreshLayout refresh;
     private ProgressBar progress;
     private View splash;
-    private View offline;
+    private View trouble;
+    private TextView troubleTitle;
+    private TextView troubleBody;
+    private TextView troubleCode;
     private ValueCallback<Uri[]> fileCallback;
 
     private boolean pageAllowsRefresh = true;
     private boolean panelOpen = false;
     private boolean loadFailed = false;
+    private boolean online = false;
+    private boolean resumed = false;
+    private int retries = 0;
+    private String wantedUrl;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable retryLoad = this::loadWanted;
+    private final Runnable slowLoad = () -> showTrouble("SLOW");
+    private final Runnable checkAgain = () -> {
+        if (resumed && trouble.getVisibility() == View.VISIBLE) loadWanted();
+    };
+    private ConnectivityManager network;
+    private ConnectivityManager.NetworkCallback networkCallback;
     private boolean webViewGone = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        network = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
 
         webView = new WebView(this);
         webView.setBackgroundColor(getColor(R.color.page));
@@ -82,13 +114,13 @@ public class MainActivity extends Activity {
         progress.setProgressBackgroundTintList(ColorStateList.valueOf(Color.TRANSPARENT));
         progress.setVisibility(View.GONE);
 
-        offline = buildOfflineScreen();
+        trouble = buildTroubleScreen();
         splash = buildSplash();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.page));
         root.addView(refresh, matchParent());
-        root.addView(offline, matchParent());
+        root.addView(trouble, matchParent());
         root.addView(progress, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP));
         root.addView(splash, matchParent());
@@ -117,8 +149,27 @@ public class MainActivity extends Activity {
 
         // restoreState gives null when there was nothing to restore.
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
-            webView.loadUrl(startUrl(getIntent()));
+            open(startUrl(getIntent()));
+        } else {
+            wantedUrl = webView.getUrl();
         }
+        watchNetwork();
+    }
+
+    /** Loads a page with a fresh set of quiet retries. */
+    private void open(String url) {
+        wantedUrl = url;
+        retries = 0;
+        loadWanted();
+    }
+
+    private void loadWanted() {
+        handler.removeCallbacks(retryLoad);
+        handler.removeCallbacks(checkAgain);
+        handler.removeCallbacks(slowLoad);
+        if (webViewGone) return;
+        if (splash.getVisibility() == View.VISIBLE) handler.postDelayed(slowLoad, SLOW_MS);
+        webView.loadUrl(wantedUrl == null ? BuildConfig.SITE_URL : wantedUrl);
     }
 
     /** What the website can ask of the app. Any page can call this, so keep it harmless. */
@@ -143,6 +194,7 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             loadFailed = false;
+            if (isWeb(Uri.parse(url))) wantedUrl = url;
             panelOpen = false;
         }
 
@@ -168,11 +220,23 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (!request.isForMainFrame()) return;
+            String reason = String.valueOf(error.getDescription()).replace("net::", "");
+            // The page was replaced by another one. Nothing went wrong.
+            if (reason.contains("ERR_ABORTED")) return;
+
             loadFailed = true;
             refresh.setRefreshing(false);
-            offline.setVisibility(View.VISIBLE);
-            splash.setVisibility(View.GONE);
-            useSiteBars();
+            wantedUrl = request.getUrl().toString();
+            handler.removeCallbacks(slowLoad);
+
+            // Never repeat a sent form by ourselves, and don't wait when there's no network at all.
+            boolean canRetry = "GET".equals(request.getMethod()) && isConnected();
+            if (canRetry && retries < RETRY_AFTER_MS.length && trouble.getVisibility() != View.VISIBLE) {
+                splash.setVisibility(View.VISIBLE);
+                handler.postDelayed(retryLoad, RETRY_AFTER_MS[retries++]);
+            } else {
+                showTrouble(reason + " " + error.getErrorCode());
+            }
         }
 
         /** Phones short of memory can stop the page. Start it again instead of crashing. */
@@ -208,6 +272,61 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+    }
+
+    // ---------- Network ----------
+
+    private boolean isConnected() {
+        return network.getActiveNetwork() != null;
+    }
+
+    /** True when Android itself has reached the internet over the current network. */
+    private boolean hasInternet() {
+        NetworkCapabilities now = network.getNetworkCapabilities(network.getActiveNetwork());
+        return now != null && now.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    /** A network is up, but Android won't let this app use it (data saver or an app setting). */
+    @SuppressWarnings("deprecation")
+    private boolean isBlockedByPhone() {
+        if (isConnected()) return false;
+        for (Network one : network.getAllNetworks()) {
+            NetworkCapabilities can = network.getNetworkCapabilities(one);
+            if (can != null && can.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return true;
+        }
+        return false;
+    }
+
+    private String networkName() {
+        NetworkCapabilities now = network.getNetworkCapabilities(network.getActiveNetwork());
+        if (now == null) return "no network";
+        if (now.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return "VPN";
+        if (now.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi";
+        if (now.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "mobile data";
+        return "other network";
+    }
+
+    /** Opens the page by itself as soon as the phone is back online. */
+    private void watchNetwork() {
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network changed, NetworkCapabilities can) {
+                boolean works = can.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                runOnUiThread(() -> networkIs(works));
+            }
+
+            @Override
+            public void onLost(Network lost) {
+                runOnUiThread(() -> networkIs(false));
+            }
+        };
+        network.registerDefaultNetworkCallback(networkCallback);
+    }
+
+    private void networkIs(boolean works) {
+        boolean cameBack = works && !online;
+        online = works;
+        if (cameBack && trouble.getVisibility() == View.VISIBLE) loadWanted();
     }
 
     // ---------- Links ----------
@@ -289,11 +408,46 @@ public class MainActivity extends Activity {
     // ---------- Screens the app draws itself ----------
 
     private void showPage() {
-        offline.setVisibility(View.GONE);
+        handler.removeCallbacks(slowLoad);
+        handler.removeCallbacks(retryLoad);
+        handler.removeCallbacks(checkAgain);
+        retries = 0;
+        trouble.setVisibility(View.GONE);
         if (splash.getVisibility() == View.VISIBLE) {
             splash.setVisibility(View.GONE);
             useSiteBars();
         }
+    }
+
+    /** Says what is actually wrong, with a short code so a photo of the screen is enough to help. */
+    private void showTrouble(String code) {
+        int title;
+        int body;
+        if (isBlockedByPhone()) {
+            title = R.string.blocked_title;
+            body = R.string.blocked_body;
+        } else if (!isConnected()) {
+            title = R.string.offline_title;
+            body = R.string.offline_body;
+        } else if (!hasInternet()) {
+            title = R.string.no_internet_title;
+            body = R.string.no_internet_body;
+        } else if ("SLOW".equals(code)) {
+            title = R.string.slow_title;
+            body = R.string.slow_body;
+        } else {
+            title = R.string.unreachable_title;
+            body = R.string.unreachable_body;
+        }
+        troubleTitle.setText(title);
+        troubleBody.setText(body);
+        troubleCode.setText(code + " \u00b7 " + networkName() + " \u00b7 app " + BuildConfig.VERSION_NAME);
+        trouble.setVisibility(View.VISIBLE);
+        splash.setVisibility(View.GONE);
+        useSiteBars();
+        handler.removeCallbacks(checkAgain);
+        // A slow page is still loading, so starting it again would only slow it down.
+        if (!"SLOW".equals(code)) handler.postDelayed(checkAgain, CHECK_AGAIN_MS);
     }
 
     /** After the indigo opening screen, colour the phone's top and bottom bars like the site. */
@@ -326,51 +480,78 @@ public class MainActivity extends Activity {
         return screen;
     }
 
-    private View buildOfflineScreen() {
-        TextView title = new TextView(this);
-        title.setText(R.string.offline_title);
-        title.setTextColor(getColor(R.color.page_ink));
-        title.setTextSize(22);
-        title.setGravity(Gravity.CENTER);
+    private View buildTroubleScreen() {
+        ImageView crest = new ImageView(this);
+        crest.setImageResource(R.mipmap.ic_launcher);
 
-        TextView body = new TextView(this);
-        body.setText(R.string.offline_body);
-        body.setTextColor(getColor(R.color.page_muted));
-        body.setTextSize(15);
-        body.setGravity(Gravity.CENTER);
-        body.setPadding(0, dp(8), 0, dp(24));
+        troubleTitle = text(22, R.color.page_ink);
+        troubleTitle.setPadding(0, dp(20), 0, dp(8));
+        troubleBody = text(15, R.color.page_muted);
+        troubleBody.setPadding(0, 0, 0, dp(24));
+        troubleCode = text(12, R.color.page_muted);
+        troubleCode.setPadding(0, dp(24), 0, 0);
 
-        GradientDrawable gold = new GradientDrawable();
-        gold.setColor(getColor(R.color.brand_gold));
-        gold.setCornerRadius(dp(12));
-
-        Button retry = new Button(this);
-        retry.setText(R.string.try_again);
-        retry.setAllCaps(false);
-        retry.setTextSize(16);
-        retry.setTextColor(getColor(R.color.brand_indigo));
-        retry.setBackground(gold);
-        retry.setPadding(dp(28), 0, dp(28), 0);
+        Button retry = button(R.string.try_again, R.color.brand_gold, R.color.brand_indigo);
         retry.setOnClickListener(v -> {
-            if (webView.getUrl() == null) {
-                webView.loadUrl(BuildConfig.SITE_URL);
-            } else {
-                webView.reload();
-            }
+            trouble.setVisibility(View.GONE);
+            splash.setVisibility(View.VISIBLE);
+            open(wantedUrl);
         });
+        Button browser = button(R.string.open_in_browser, android.R.color.transparent, R.color.page_ink);
+        browser.setOnClickListener(v -> openInBrowser());
 
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.setGravity(Gravity.CENTER);
         screen.setPadding(dp(32), dp(32), dp(32), dp(32));
-        screen.setBackgroundColor(getColor(R.color.page));
-        screen.setClickable(true);
-        screen.setVisibility(View.GONE);
-        screen.addView(title);
-        screen.addView(body);
-        screen.addView(retry, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
-        return screen;
+        screen.addView(crest, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        screen.addView(troubleTitle);
+        screen.addView(troubleBody);
+        screen.addView(retry, new LinearLayout.LayoutParams(dp(220), dp(48)));
+        screen.addView(browser, new LinearLayout.LayoutParams(dp(220), dp(48)));
+        screen.addView(troubleCode);
+
+        // Scrolls when the phone's text size is large or the screen is short.
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(getColor(R.color.page));
+        scroll.setClickable(true);
+        scroll.setVisibility(View.GONE);
+        scroll.addView(screen, matchParent());
+        return scroll;
+    }
+
+    private TextView text(int size, int color) {
+        TextView view = new TextView(this);
+        view.setTextSize(size);
+        view.setTextColor(getColor(color));
+        view.setGravity(Gravity.CENTER);
+        return view;
+    }
+
+    private Button button(int label, int fill, int ink) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(getColor(fill));
+        shape.setCornerRadius(dp(12));
+        Button view = new Button(this);
+        view.setText(label);
+        view.setAllCaps(false);
+        view.setTextSize(16);
+        view.setTextColor(getColor(ink));
+        view.setBackground(shape);
+        view.setStateListAnimator(null);
+        return view;
+    }
+
+    /** Asks for the browser by name, because this app also answers links to the site. */
+    private void openInBrowser() {
+        Intent intent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER);
+        intent.setData(Uri.parse(BuildConfig.SITE_URL));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            toast(R.string.no_link_app);
+        }
     }
 
     private static FrameLayout.LayoutParams matchParent() {
@@ -391,7 +572,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (isSite(intent.getData())) webView.loadUrl(intent.getData().toString());
+        if (isSite(intent.getData())) open(intent.getData().toString());
     }
 
     @Override
@@ -409,7 +590,7 @@ public class MainActivity extends Activity {
     /** Back closes an open basket or support panel first, then goes back a page, then leaves. */
     @Override
     public void onBackPressed() {
-        if (offline.getVisibility() == View.VISIBLE) {
+        if (trouble.getVisibility() == View.VISIBLE) {
             goBackOrLeave();
             return;
         }
@@ -434,13 +615,23 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (trouble.getVisibility() == View.VISIBLE) loadWanted();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         CookieManager.getInstance().flush();
     }
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        network.unregisterNetworkCallback(networkCallback);
         if (!webViewGone) {
             refresh.removeView(webView);
             webView.destroy();
